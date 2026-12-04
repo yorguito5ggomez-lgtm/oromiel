@@ -174,6 +174,10 @@ button[style*="background: #c0392b" i] {
   background:#FDECEA !important; color:#A93226 !important; border:1px solid #F1B5AE !important; border-radius:10px !important; box-shadow:none !important; font-weight:600 !important;
 }
 button[style*="background:#dc3545" i] { border-radius:10px !important; box-shadow:none !important; font-weight:600 !important; }
+/* Botones en colores claros: obsequio (morado), devolución (rojo), pendiente/faltante (naranja) */
+html button.btn-obsequio { background:#EBDDF7 !important; color:#5E3A87 !important; border:1px solid #CDB2E8 !important; border-radius:10px !important; box-shadow:none !important; font-weight:600 !important; }
+html button.btn-devolucion { background:#FADBD8 !important; color:#A93226 !important; border:1px solid #F1A9A0 !important; border-radius:10px !important; box-shadow:none !important; font-weight:600 !important; }
+html button.btn-pendiente { background:#FFE5C2 !important; color:#8A4B00 !important; border:1px solid #F5BE7A !important; border-radius:10px !important; box-shadow:none !important; font-weight:600 !important; }
 button:not(:disabled):active { transform:scale(.97); }
 button:disabled { opacity:.45; }
 
@@ -524,8 +528,8 @@ button.btn-etiqueta[style] { background:var(--tbg) !important; color:var(--tfg) 
                     <div style="flex:1;">
                         <label style="font-size:12px; color:#555; display:block;">¿Trabaja festivos?</label>
                         <select id="nuevo-festivos" style="width:100%; padding:10px; border:1px solid #ccc; border-radius:4px; background:white;">
-                            <option value="No">No</option>
-                            <option value="Sí" selected>Sí</option>
+                            <option value="No" selected>No</option>
+                            <option value="Sí">Sí</option>
                         </select>
                     </div>
                 </div>
@@ -1984,6 +1988,14 @@ function textoEstadoPagoFactura(pedido) {
     if (pedido.estadoPagoTexto === undefined) return "Pendiente de pago";
     return pedido.estadoPagoTexto || "";
 }
+// Medio de pago de la factura ("Efectivo" / "Transferencia" / "Mixto"). Solo sale cuando
+// el cliente pagó todo: pedido.medioPagoTexto vacío = no se muestra la línea.
+function nombreMedioPago(medio) {
+    return ({ efectivo: "Efectivo", transferencia: "Transferencia", mixto: "Mixto" })[medio] || "";
+}
+function textoMedioPagoFactura(pedido) {
+    return (pedido && pedido.medioPagoTexto) || "";
+}
 // Líneas extra de la factura: solo las que tienen dato.
 function lineasDatosFactura() {
     const l = [];
@@ -2130,11 +2142,11 @@ function esDiaHabil(fechaIso) {
 // Igual que esDiaHabil, pero además tiene en cuenta si ESTE cliente en particular
 // trabaja festivos o no (campo cliente.festivos). Si el cliente no trabaja festivos
 // ("No"), un festivo cuenta como día no hábil solo para él, y su visita se corre al
-// siguiente día disponible. Si trabaja festivos ("Sí") o no se ha definido, el festivo
-// es un día normal (regla general de la empresa desde agosto de 2026).
+// siguiente día disponible. Por defecto ("No" o sin definir) los clientes NO trabajan festivos;
+// solo si se marca "Sí" el festivo es un día normal para ese cliente.
 function esDiaHabilParaCliente(fechaIso, cliente) {
     if (!esDiaHabil(fechaIso)) return false;
-    if (cliente && cliente.festivos === "No" && esFestivoColombia(fechaIso)) return false;
+    if (cliente && cliente.festivos !== "Sí" && esFestivoColombia(fechaIso)) return false;
     return true;
 }
 
@@ -2477,24 +2489,48 @@ function vaciarProductosRuta(realIndex) {
     const cliente = clientesData[realIndex];
     if (!cliente) return;
 
-    const hayAlgo = productosData.some((p, i) => {
-        return [`ruta-fact-vend-${realIndex}-${i}`, `ruta-fact-obs-${realIndex}-${i}`, `ruta-fact-dev-${realIndex}-${i}`, `ruta-fact-falt-${realIndex}-${i}`]
-            .some(id => {
-                const el = document.getElementById(id);
-                return el && el.value !== "";
-            });
-    });
-    if (!hayAlgo) return; // ya está vacío, no hay nada que vaciar ni que confirmar
+    const idsCantidades = i => [`ruta-fact-vend-${realIndex}-${i}`, `ruta-fact-obs-${realIndex}-${i}`, `ruta-fact-dev-${realIndex}-${i}`, `ruta-fact-falt-${realIndex}-${i}`];
+    const hoy = hoyISO();
+    const valorDe = id => { const el = document.getElementById(id); return el ? el.value : ""; };
+    const fechaPuesta = valorDe(`pedido-fecha-entrega-${realIndex}`);
 
-    if (!confirm(`¿Vaciar las cantidades de productos anotadas para ${cliente.name}?`)) return;
+    const hayAlgo =
+        productosData.some((p, i) => idsCantidades(i).some(id => valorDe(id) !== "")) ||
+        estadoPagoInline[realIndex] !== undefined ||
+        !!medioPagoInline[realIndex] ||
+        valorDe(`pedido-nota-${realIndex}`).trim() !== "" ||
+        (fechaPuesta !== "" && fechaPuesta !== hoy) ||
+        (valorDe(`tipo-gestion-${realIndex}`) !== "" && valorDe(`tipo-gestion-${realIndex}`) !== "compro") ||
+        valorDe(`aun-mercancia-${realIndex}`) !== "";
+    if (!hayAlgo) return; // ya está todo en blanco, no hay nada que vaciar ni que confirmar
 
+    if (!confirm(`¿Vaciar todo lo anotado para ${cliente.name}? (productos, obsequios, devoluciones, faltantes, estado y medio de pago, nota, fecha y tipificación)`)) return;
+
+    // Cantidades de productos
     productosData.forEach((p, i) => {
-        [`ruta-fact-vend-${realIndex}-${i}`, `ruta-fact-obs-${realIndex}-${i}`, `ruta-fact-dev-${realIndex}-${i}`, `ruta-fact-falt-${realIndex}-${i}`].forEach(id => {
+        idsCantidades(i).forEach(id => {
             const el = document.getElementById(id);
             if (el) el.value = "";
         });
     });
     limpiarBorradoresPorPrefijos([`ruta-fact-vend-${realIndex}-`, `ruta-fact-obs-${realIndex}-`, `ruta-fact-dev-${realIndex}-`]);
+
+    // Estado de pago y medio de pago (Pagó todo / Quedó debiendo / Efectivo / Transferencia / Mixto)
+    delete estadoPagoInline[realIndex];
+    delete medioPagoInline[realIndex];
+    const estadoEl = document.getElementById(`estado-pago-inline-${realIndex}`);
+    if (estadoEl) estadoEl.innerHTML = estadoPagoInlineHtml(realIndex);
+
+    // Nota, fecha de entrega, tipificación y "¿aún tiene mercancía?"
+    const notaEl = document.getElementById(`pedido-nota-${realIndex}`);
+    if (notaEl) notaEl.value = "";
+    const fechaEl = document.getElementById(`pedido-fecha-entrega-${realIndex}`);
+    if (fechaEl) fechaEl.value = hoy;
+    const tipoEl = document.getElementById(`tipo-gestion-${realIndex}`);
+    if (tipoEl) { tipoEl.value = "compro"; if (typeof actualizarPreguntaMercancia === "function") actualizarPreguntaMercancia(realIndex); }
+    const aunEl = document.getElementById(`aun-mercancia-${realIndex}`);
+    if (aunEl) aunEl.value = "";
+
     recalcularFacturaInline(realIndex);
 }
 
@@ -3254,7 +3290,7 @@ function renderPantallaGestionClienteHtml(realIndex, hoy) {
             ${cliente.barrio ? `<p style="margin:2px 0; font-size:13px;">Barrio: ${cliente.barrio}</p>` : ""}
             <p style="margin:2px 0; font-size:13px;"><a href="${cliente.maps}" target="_blank" style="color:green; font-weight:bold; text-decoration:none;">Ver en Maps</a></p>
             ${textoHorarioCliente(cliente) ? `<p style="margin:2px 0; font-size:13px;">${cliente.horaDesde || cliente.horaHasta ? "Recibe pedido: " : ""}${textoHorarioCliente(cliente)}</p>` : ""}
-            <p style="margin:2px 0; font-size:13px;">Festivos: ${cliente.festivos || "Sí"}</p>
+            <p style="margin:2px 0; font-size:13px;">Festivos: ${cliente.festivos || "No"}</p>
             <p style="margin:6px 0 0 0; font-size:13px;"><strong>Promedio de compra:</strong> ${promedioProductosClienteTexto(cliente) || "Sin compras registradas todavía"}</p>
             <div style="margin-top:10px; padding-top:8px; border-top:1px dashed #ddd;">
                 <strong style="font-size:12px;">🕓 Última visita</strong>
@@ -3283,7 +3319,7 @@ function renderPantallaGestionClienteHtml(realIndex, hoy) {
         <div style="background:#fff; border:1px solid #e3ddd6; border-radius:10px; padding:12px; margin-bottom:12px;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
                 <strong style="font-size:14px;">🛒 Productos a llevar</strong>
-                <button type="button" onclick="vaciarProductosRuta(${realIndex}); renderRuta()" style="background:#eee; border:1px solid #ccc; padding:6px 10px; border-radius:6px; font-size:11px; cursor:pointer; color:#555;">🧹 Vaciar carrito</button>
+                <button type="button" onclick="vaciarProductosRuta(${realIndex}); renderRuta()" style="background:#eee; border:1px solid #ccc; padding:6px 10px; border-radius:6px; font-size:11px; cursor:pointer; color:#555;">🧹 Vaciar todo</button>
             </div>
             <div id="resumen-carrito-vend-${realIndex}">${resumenCarritoHtml(realIndex, "vend", true)}</div>
             <div style="display:none;">${productosData.map((p, i) => filaProductoCarritoHtml(cliente, realIndex, p, i, "vend", true)).join("")}</div>
@@ -3306,14 +3342,14 @@ function renderPantallaGestionClienteHtml(realIndex, hoy) {
             <strong style="font-size:14px;">🎁 Obsequios</strong>
             <div id="resumen-carrito-obs-${realIndex}" style="margin-top:6px;">${resumenCarritoHtml(realIndex, "obs", false)}</div>
             <div style="display:none;">${productosData.map((p, i) => filaProductoCarritoHtml(cliente, realIndex, p, i, "obs", false)).join("")}</div>
-            <button type="button" onclick="abrirSelectorProductos(${realIndex}, 'obs', '🎁 Obsequios')" style="margin-top:8px; width:100%; background:#8e44ad; color:white; border:none; padding:11px; border-radius:8px; font-weight:bold; font-size:13px; cursor:pointer;">🔍 Agregar obsequio</button>
+            <button type="button" class="btn-obsequio" onclick="abrirSelectorProductos(${realIndex}, 'obs', '🎁 Obsequios')" style="margin-top:8px; width:100%; background:#8e44ad; color:white; border:none; padding:11px; border-radius:8px; font-weight:bold; font-size:13px; cursor:pointer;">🔍 Agregar obsequio</button>
         </div>
 
         <div style="background:#fff; border:1px solid #e3ddd6; border-radius:10px; padding:12px; margin-bottom:12px;">
             <strong style="font-size:14px;">♻️ Cambios / devoluciones</strong>
             <div id="resumen-carrito-dev-${realIndex}" style="margin-top:6px;">${resumenCarritoHtml(realIndex, "dev", true)}</div>
             <div style="display:none;">${productosData.map((p, i) => filaProductoCarritoHtml(cliente, realIndex, p, i, "dev", false)).join("")}</div>
-            <button type="button" onclick="abrirSelectorProductos(${realIndex}, 'dev', '♻️ Cambios / devoluciones')" style="margin-top:8px; width:100%; background:#c0392b; color:white; border:none; padding:11px; border-radius:8px; font-weight:bold; font-size:13px; cursor:pointer;">🔍 Agregar cambio/devolución</button>
+            <button type="button" class="btn-devolucion" onclick="abrirSelectorProductos(${realIndex}, 'dev', '♻️ Cambios / devoluciones')" style="margin-top:8px; width:100%; background:#c0392b; color:white; border:none; padding:11px; border-radius:8px; font-weight:bold; font-size:13px; cursor:pointer;">🔍 Agregar cambio/devolución</button>
         </div>
         ${tarjetaFaltanteHtml(cliente, realIndex)}
 
@@ -3321,7 +3357,7 @@ function renderPantallaGestionClienteHtml(realIndex, hoy) {
             <label style="font-size:12px; color:#777;">💰 Estado de pago (solo si hay total a cobrar):</label>
             <div class="fila-pago-grande">
                 <button onclick="marcarEstadoPagoInline(${realIndex}, true)" class="btn-pago-grande btn-pago-todo">✅ Pagó todo</button>
-                <button onclick="marcarEstadoPagoInline(${realIndex}, false)" class="btn-pago-grande btn-pago-debe">🕒 Quedó debiendo</button>
+                <button onclick="marcarEstadoPagoInline(${realIndex}, false)" class="btn-pago-grande btn-pago-debe btn-pendiente">🕒 Quedó debiendo</button>
             </div>
             <div id="estado-pago-inline-${realIndex}" style="margin-top:6px; font-size:13px;">${estadoPagoInlineHtml(realIndex)}</div>
         </div>
@@ -3384,25 +3420,27 @@ function renderPantallaVentaRapidaHtml(realIndex) {
             <strong style="font-size:14px;">🎁 Obsequios</strong>
             <div id="resumen-carrito-obs-${realIndex}" style="margin-top:6px;">${resumenCarritoHtml(realIndex, "obs", false)}</div>
             <div style="display:none;">${productosData.map((p, i) => filaProductoCarritoHtml(cliente, realIndex, p, i, "obs", false)).join("")}</div>
-            <button type="button" onclick="abrirSelectorProductos(${realIndex}, 'obs', '🎁 Obsequios')" style="margin-top:8px; width:100%; background:#8e44ad; color:white; border:none; padding:11px; border-radius:8px; font-weight:bold; font-size:13px; cursor:pointer;">🔍 Agregar obsequio</button>
+            <button type="button" class="btn-obsequio" onclick="abrirSelectorProductos(${realIndex}, 'obs', '🎁 Obsequios')" style="margin-top:8px; width:100%; background:#8e44ad; color:white; border:none; padding:11px; border-radius:8px; font-weight:bold; font-size:13px; cursor:pointer;">🔍 Agregar obsequio</button>
         </div>
 
         <div style="background:#fff; border:1px solid #e3ddd6; border-radius:10px; padding:12px; margin-bottom:12px;">
             <strong style="font-size:14px;">♻️ Cambios / devoluciones</strong>
             <div id="resumen-carrito-dev-${realIndex}" style="margin-top:6px;">${resumenCarritoHtml(realIndex, "dev", true)}</div>
             <div style="display:none;">${productosData.map((p, i) => filaProductoCarritoHtml(cliente, realIndex, p, i, "dev", false)).join("")}</div>
-            <button type="button" onclick="abrirSelectorProductos(${realIndex}, 'dev', '♻️ Cambios / devoluciones')" style="margin-top:8px; width:100%; background:#c0392b; color:white; border:none; padding:11px; border-radius:8px; font-weight:bold; font-size:13px; cursor:pointer;">🔍 Agregar cambio/devolución</button>
+            <button type="button" class="btn-devolucion" onclick="abrirSelectorProductos(${realIndex}, 'dev', '♻️ Cambios / devoluciones')" style="margin-top:8px; width:100%; background:#c0392b; color:white; border:none; padding:11px; border-radius:8px; font-weight:bold; font-size:13px; cursor:pointer;">🔍 Agregar cambio/devolución</button>
         </div>
 
         <div style="background:#fff; border:1px solid #e3ddd6; border-radius:10px; padding:12px; margin-bottom:12px;">
             <label style="font-size:12px; color:#777;">💰 Estado de pago (solo si hay total a cobrar):</label>
             <div class="fila-pago-grande">
                 <button onclick="marcarEstadoPagoInline(${realIndex}, true)" class="btn-pago-grande btn-pago-todo">✅ Pagó todo</button>
-                <button onclick="marcarEstadoPagoInline(${realIndex}, false)" class="btn-pago-grande btn-pago-debe">🕒 Quedó debiendo</button>
+                <button onclick="marcarEstadoPagoInline(${realIndex}, false)" class="btn-pago-grande btn-pago-debe btn-pendiente">🕒 Quedó debiendo</button>
             </div>
             <div id="estado-pago-inline-${realIndex}" style="margin-top:6px; font-size:13px;">${estadoPagoInlineHtml(realIndex)}</div>
         </div>
 
+        <button type="button" onclick="vaciarProductosRuta(${realIndex}); renderRuta()" style="background:#eee; border:1px solid #ccc; padding:10px; border-radius:8px; font-size:13px; cursor:pointer; color:#555; width:100%; margin-bottom:10px;">🧹 Vaciar todo</button>
+        <button type="button" onclick="generarFacturaGestionPDF(${realIndex})" style="background:#6c757d; color:white; border:none; padding:14px; border-radius:8px; font-weight:bold; width:100%; font-size:15px; margin-bottom:10px;">🖨️ Imprimir factura</button>
         <button onclick="guardarVentaRapidaCarrito(${realIndex})" style="background:#217346; color:white; border:none; padding:14px; border-radius:8px; font-weight:bold; width:100%; font-size:15px;">💾 Guardar gestión</button>
     `;
 }
@@ -5286,7 +5324,7 @@ function tarjetaFaltanteHtml(cliente, realIndex) {
             <div style="font-size:11px; color:#999; margin-top:2px;">Lo que el cliente pidió y no llevamos. No se cobra; se entrega en la próxima visita y cuenta para su promedio.</div>
             <div id="resumen-carrito-falt-${realIndex}" style="margin-top:6px;">${resumenCarritoHtml(realIndex, "falt", false)}</div>
             <div style="display:none;">${productosData.map((p, i) => filaProductoCarritoHtml(cliente, realIndex, p, i, "falt", false)).join("")}</div>
-            <button type="button" onclick="abrirSelectorProductos(${realIndex}, 'falt', '📌 Producto faltante')" style="margin-top:8px; width:100%; background:#e67e22; color:white; border:none; padding:11px; border-radius:8px; font-weight:bold; font-size:13px; cursor:pointer;">🔍 Agregar producto faltante</button>
+            <button type="button" class="btn-pendiente" onclick="abrirSelectorProductos(${realIndex}, 'falt', '📌 Producto faltante')" style="margin-top:8px; width:100%; background:#e67e22; color:white; border:none; padding:11px; border-radius:8px; font-weight:bold; font-size:13px; cursor:pointer;">🔍 Agregar producto faltante</button>
         </div>`;
 }
 
@@ -7399,6 +7437,7 @@ function prepararFacturaPedido(cliente, pedido) {
     alto += FACTURA_LOGO_MM + 2;            // logo + espacio antes de FECHA
     alto += 5 + 5 + 5.5;                    // FECHA + CLIENTE + TIPO DE PEDIDO
     if (textoEstadoPagoFactura(pedido)) alto += 5; // ESTADO de pago
+    if (textoMedioPagoFactura(pedido)) alto += 5;  // MEDIO DE PAGO (efectivo / transferencia / mixto)
     alto += lineasDatosFactura().length * 5; // VENDEDOR + TELÉFONO (solo los que tengan dato)
     if (lineasDireccion.length) alto += 5 + (lineasDireccion.length - 1) * FACTURA_ALTO_LINEA_TEXTO_MM; // DIRECCIÓN
     alto += 4;                              // espacio antes de la tabla
@@ -7504,6 +7543,16 @@ function dibujarFacturaPedidoEnPDF(doc, cliente, pedido, prep) {
         const anchoLabelEstado = doc.getTextWidth("ESTADO: ");
         doc.setFont(undefined, "normal");
         doc.text(textoEstadoPago, m + anchoLabelEstado, y);
+    }
+
+    const textoMedioPago = textoMedioPagoFactura(pedido);
+    if (textoMedioPago) {
+        doc.setFont(undefined, "bold");
+        y += 5;
+        doc.text("MEDIO DE PAGO: ", m, y);
+        const anchoLabelMedio = doc.getTextWidth("MEDIO DE PAGO: ");
+        doc.setFont(undefined, "normal");
+        doc.text(textoMedioPago, m + anchoLabelMedio, y);
     }
 
     lineasDatosFactura().forEach(([etiqueta, valor]) => {
@@ -7658,12 +7707,19 @@ function generarFacturaPedidoPDF(realIndex, pedidoId) {
 // "Iniciar gestión" para este cliente. No guarda nada ni toca inventario/dinero:
 // solo lee las cantidades Vend./Obseq./Devuel. de pantalla, arma un pedido
 // temporal y lo dibuja con prepararFacturaPedido + dibujarFacturaPedidoEnPDF.
+// La "Venta rápida" no tiene cliente real: en la factura sale como "Venta rápida" y sin dirección.
+function clienteParaFactura(cliente) {
+    if (cliente && cliente.esVentaRapida) return { ...cliente, name: "Venta rápida", direccion: "" };
+    return cliente;
+}
+
 function generarFacturaGestionPDF(realIndex) {
-    const cliente = clientesData[realIndex];
-    if (!cliente) {
+    const clienteReal = clientesData[realIndex];
+    if (!clienteReal) {
         alert("No se encontró el cliente.");
         return;
     }
+    const cliente = clienteParaFactura(clienteReal);
 
     const items = [];
     productosData.forEach((p, i) => {
@@ -7693,9 +7749,17 @@ function generarFacturaGestionPDF(realIndex) {
         alert('Hay un total a cobrar. Antes de imprimir la factura, marca si el cliente "Pagó todo" o "Quedó debiendo".');
         return;
     }
+    // Si ya pagó todo, la factura dice cómo pagó (misma validación que "Guardar gestión").
+    let medioPagoTexto = "";
+    if (fecha === hoy && totalCobroFactura > 0 && estadoPagoInline[realIndex] === true) {
+        const rMedio = resolverPagoPorMedio(realIndex, totalCobroFactura);
+        if (!rMedio.ok) { alert(rMedio.mensaje); return; }
+        medioPagoTexto = nombreMedioPago(rMedio.datos.medioPago);
+    }
     const notaEl = document.getElementById(`pedido-nota-${realIndex}`);
     const pedido = {
         id: "factura-gestion",
+        medioPagoTexto,
         fechaEntrega: fecha,
         nota: notaEl ? notaEl.value.trim() : "",
         items,
@@ -7712,6 +7776,51 @@ function generarFacturaGestionPDF(realIndex) {
     const doc = new jsPDF({ unit: "mm", format: [FACTURA_ANCHO_MM, prep.alto] });
     dibujarFacturaPedidoEnPDF(doc, cliente, pedido, prep);
     doc.save(`factura_${cliente.name.replace(/\s+/g, "_")}_${fecha}.pdf`);
+}
+
+// Factura PDF (80mm) de una venta ya guardada, desde la pestaña "Ventas hoy".
+// Solo lee la venta: no cambia dinero ni inventario.
+function generarFacturaVentaHoyPDF(realIndex, vi) {
+    const clienteReal = clientesData[realIndex];
+    const visita = clienteReal && clienteReal.visitas ? clienteReal.visitas[vi] : null;
+    if (!visita) {
+        alert("No se encontró la venta.");
+        return;
+    }
+    const items = (visita.items || []).map(it => {
+        const prod = productosData.find(pr => pr.id === it.productoId);
+        return {
+            nombre: it.nombre,
+            productoId: it.productoId,
+            precioVenta: it.precioVenta !== undefined ? it.precioVenta : (prod ? prod.precioVenta : 0),
+            costo: it.costo,
+            cantidadVendida: it.cantidadVendida || 0,
+            cantidadObsequio: it.cantidadObsequio || 0,
+            cantidadDevuelta: it.cantidadDevuelta || 0
+        };
+    }).filter(it => it.cantidadVendida > 0 || it.cantidadObsequio > 0 || it.cantidadDevuelta > 0);
+    if (items.length === 0) {
+        alert("Esta venta no tiene productos para imprimir.");
+        return;
+    }
+
+    const cliente = clienteParaFactura(clienteReal);
+    const hayCobro = (visita.totalCobro || 0) > 0;
+    const pedido = {
+        id: "factura-venta-hoy",
+        fechaEntrega: visita.fecha,
+        nota: visita.nota ? String(visita.nota).trim() : "",
+        items,
+        tipoPedidoTexto: visita.tipo === "contra_entrega" ? "Contra-entrega" : "Venta directa",
+        estadoPagoTexto: hayCobro ? (visita.pagado ? "Pagó todo" : "Quedó debiendo") : null,
+        medioPagoTexto: (hayCobro && visita.pagado) ? nombreMedioPago(visita.medioPago) : ""
+    };
+
+    const { jsPDF } = window.jspdf;
+    const prep = prepararFacturaPedido(cliente, pedido);
+    const doc = new jsPDF({ unit: "mm", format: [FACTURA_ANCHO_MM, prep.alto] });
+    dibujarFacturaPedidoEnPDF(doc, cliente, pedido, prep);
+    doc.save(`factura_${cliente.name.replace(/\s+/g, "_")}_${visita.fecha}.pdf`);
 }
 
 // Junta en un solo PDF (una página de 80mm de ancho por pedido, cada una con
@@ -10753,6 +10862,7 @@ function renderVentasHoy(busqueda = "") {
                 <div style="margin-top:8px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                     <span style="color:#777;">📅 ${formatFechaBonita(visita.fecha)}</span>
                     <button onclick="toggleEditarVenta(${realIndex}, ${vi})" style="background:#eee; border:1px solid #ccc; padding:4px 8px; border-radius:4px; font-size:12px; cursor:pointer;">✏️ Editar pedido</button>
+                    <button onclick="generarFacturaVentaHoyPDF(${realIndex}, ${vi})" style="background:#eee; border:1px solid #ccc; padding:4px 8px; border-radius:4px; font-size:12px; cursor:pointer;">🖨️ Imprimir factura</button>
                     <button onclick="eliminarVenta(${realIndex}, ${vi})" style="background:#f8d7da; color:#721c24; border:1px solid #f1b0b7; padding:4px 8px; border-radius:4px; font-size:12px; cursor:pointer;">🗑️ Eliminar venta</button>
                 </div>
                 <div id="edit-venta-${realIndex}-${vi}" style="display:none; margin-top:10px; padding:12px; background:#fff; border:1px solid #eee; border-radius:6px;">
@@ -10975,7 +11085,7 @@ function crearTarjetaHistorial(cliente, visita, buscando) {
 }
 
 // ================= MÉTRICAS DEL NEGOCIO (solo lectura) =================
-let metricasPeriodo = 30; // días; 0 = todo el historial guardado; -1 = rango personalizado (Desde/Hasta)
+let metricasPeriodo = -1; // siempre rango Desde/Hasta (por defecto, el mes actual)
 let metricasDesde = "";
 let metricasHasta = "";
 const CLAVE_FILTRO_METRICAS = "filtroMetricasOromiel";
@@ -10985,12 +11095,18 @@ const CLAVE_FILTRO_METRICAS = "filtroMetricasOromiel";
 (function cargarFiltroMetricas() {
     try {
         const g = JSON.parse(localStorage.getItem(CLAVE_FILTRO_METRICAS) || "null");
-        if (g && [7, 30, 90, 0, -1].includes(g.periodo)) {
-            metricasPeriodo = g.periodo;
+        if (g && g.periodo === -1) {
             metricasDesde = /^\d{4}-\d{2}-\d{2}$/.test(g.desde || "") ? g.desde : "";
             metricasHasta = /^\d{4}-\d{2}-\d{2}$/.test(g.hasta || "") ? g.hasta : "";
         }
     } catch (e) {}
+    // Si no hay rango guardado (o venía de los filtros viejos de 7/30/90 días): mes actual.
+    if (!metricasDesde || !metricasHasta) {
+        const h = new Date();
+        const f = x => x.getFullYear() + "-" + String(x.getMonth() + 1).padStart(2, "0") + "-" + String(x.getDate()).padStart(2, "0");
+        metricasDesde = f(new Date(h.getFullYear(), h.getMonth(), 1));
+        metricasHasta = f(new Date(h.getFullYear(), h.getMonth() + 1, 0));
+    }
 })();
 
 function guardarFiltroMetricas() {
@@ -11017,6 +11133,29 @@ function setMetricasRango() {
     const h = document.getElementById("metricas-hasta");
     metricasDesde = d ? d.value : "";
     metricasHasta = h ? h.value : "";
+    guardarFiltroMetricas();
+    renderMetricas();
+}
+
+function metricasIsoFecha(d) {
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+}
+
+// Atajo: rango personalizado = solo el día de hoy.
+function setMetricasHoy() {
+    metricasPeriodo = -1;
+    metricasDesde = hoyISO();
+    metricasHasta = hoyISO();
+    guardarFiltroMetricas();
+    renderMetricas();
+}
+
+// Atajo: rango personalizado = del día 1 al último día del mes actual.
+function setMetricasMes() {
+    const h = new Date(hoyISO() + "T00:00:00");
+    metricasPeriodo = -1;
+    metricasDesde = metricasIsoFecha(new Date(h.getFullYear(), h.getMonth(), 1));
+    metricasHasta = metricasIsoFecha(new Date(h.getFullYear(), h.getMonth() + 1, 0));
     guardarFiltroMetricas();
     renderMetricas();
 }
@@ -11060,11 +11199,11 @@ function renderMetricas() {
     const barra = document.getElementById("metricas-periodos");
     if (!cont || !barra) return;
 
-    const opciones = [[7, "7 días"], [30, "30 días"], [90, "90 días"], [0, "Todo (6 meses)"], [-1, "📅 Personalizado"]];
-    barra.innerHTML = opciones.map(([d, t]) => {
-        const act = metricasPeriodo === d;
-        return `<button onclick="setMetricasPeriodo(${d})" style="padding:8px 14px; border-radius:20px; font-size:13px; font-weight:600; cursor:pointer; border:1px solid ${act ? '#6B3A1D' : '#ccc'}; background:${act ? '#6B3A1D' : '#fff'}; color:${act ? '#fff' : '#333'};">${t}</button>`;
-    }).join("") + (metricasPeriodo === -1 ? `
+    const _h = new Date(hoyISO() + "T00:00:00");
+    const esHoy = metricasDesde === hoyISO() && metricasHasta === hoyISO();
+    const esMes = metricasDesde === metricasIsoFecha(new Date(_h.getFullYear(), _h.getMonth(), 1)) &&
+                  metricasHasta === metricasIsoFecha(new Date(_h.getFullYear(), _h.getMonth() + 1, 0));
+    barra.innerHTML = `
         <div style="flex-basis:100%; display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; background:#fffaf3; border:1px solid #e3d5c0; border-radius:12px; padding:10px 12px;">
             <label style="display:flex; flex-direction:column; font-size:12px; color:#777; gap:4px;">Desde
                 <input type="date" id="metricas-desde" value="${metricasDesde}" onchange="setMetricasRango()" style="padding:9px; border:1px solid #ccc; border-radius:10px; font-size:14px; color:#222; background:#fff;">
@@ -11072,7 +11211,11 @@ function renderMetricas() {
             <label style="display:flex; flex-direction:column; font-size:12px; color:#777; gap:4px;">Hasta
                 <input type="date" id="metricas-hasta" value="${metricasHasta}" onchange="setMetricasRango()" style="padding:9px; border:1px solid #ccc; border-radius:10px; font-size:14px; color:#222; background:#fff;">
             </label>
-        </div>` : "");
+            <div style="display:flex; gap:8px; flex-basis:100%;">
+                <button onclick="setMetricasHoy()" style="flex:1; padding:9px 12px; border-radius:10px; font-size:13px; font-weight:600; cursor:pointer; border:1px solid ${esHoy ? '#6B3A1D' : '#ccc'}; background:${esHoy ? '#6B3A1D' : '#fff'}; color:${esHoy ? '#fff' : '#333'};">↩ Volver a hoy</button>
+                <button onclick="setMetricasMes()" style="flex:1; padding:9px 12px; border-radius:10px; font-size:13px; font-weight:600; cursor:pointer; border:1px solid ${esMes ? '#6B3A1D' : '#ccc'}; background:${esMes ? '#6B3A1D' : '#fff'}; color:${esMes ? '#fff' : '#333'};">↩ Volver al mes</button>
+            </div>
+        </div>`;
 
     const aIso = d => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
     const hoy = hoyISO();
@@ -11904,8 +12047,8 @@ function editarCliente(index) {
                 <div style="flex:1;">
                     <label style="font-size:12px; color:#555; display:block;">¿Trabaja festivos?</label>
                     <select id="edit-festivos-${index}" style="width:100%; padding:8px; border:1px solid #ccc; border-radius:4px; background:white;">
-                        <option value="No" ${cliente.festivos === "No" ? "selected" : ""}>No</option>
-                        <option value="Sí" ${(cliente.festivos || "Sí") === "Sí" ? "selected" : ""}>Sí</option>
+                        <option value="No" ${(cliente.festivos || "No") === "No" ? "selected" : ""}>No</option>
+                        <option value="Sí" ${cliente.festivos === "Sí" ? "selected" : ""}>Sí</option>
                     </select>
                 </div>
             </div>
@@ -12965,7 +13108,7 @@ function renderClientes(busqueda = "") {
                 ${cliente.direccion ? `<p><strong>Dirección:</strong> ${cliente.direccion}</p>` : ""}
                 ${cliente.barrio ? `<p><strong>Barrio:</strong> ${cliente.barrio}</p>` : ""}
                 ${(cliente.horaDesde || cliente.horaHasta) ? `<p><strong>Recibe pedido:</strong> ${textoHorarioCliente(cliente)}</p>` : ""}
-                <p><strong>Festivos:</strong> ${cliente.festivos || "Sí"}</p>
+                <p><strong>Festivos:</strong> ${cliente.festivos || "No"}</p>
                 ${htmlProductos}
                 <div style="display:flex; gap:15px; flex-wrap:wrap; align-items:center;">
                     <a href="${cliente.maps}" target="_blank" style="color: green; font-weight: bold; text-decoration: none;">Ver en Maps</a>
@@ -13993,6 +14136,14 @@ function renderClientes(busqueda = "") {
             actualizarIndicadorNube();
             alert("⚠️ No se pudo leer tu información de la nube.\n\nPor seguridad no se guardará nada en la nube. Cierra la app y ábrela de nuevo con buena señal antes de trabajar.");
         } else {
+            // Migración de una sola vez: todos los clientes pasan a "No trabaja festivos".
+            // La marca queda guardada en el cliente interno de venta rápida (se sincroniza
+            // con la nube), así no se repite y después se puede volver a poner "Sí" a mano.
+            const clienteInterno = clientesData.find(c => c.esVentaRapida);
+            if (clienteInterno && !clienteInterno.migFestivosNo) {
+                clientesData.forEach(c => { if (!c.esVentaRapida) c.festivos = "No"; });
+                clienteInterno.migFestivosNo = true;
+            }
             guardarClientes();
             guardarProductos();
         }
