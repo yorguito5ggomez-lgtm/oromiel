@@ -1405,8 +1405,14 @@ button.btn-etiqueta[style] { background:var(--tbg) !important; color:var(--tfg) 
     // dato completo a Firebase, reemplazando lo que había.
     function guardarCargasDia(datos) {
         localStorage.setItem('cargasDia', JSON.stringify(datos));
-        dbFirebase.ref('cargasDia').set(datos)
-            .catch(err => console.error("No se pudo sincronizar cargasDia:", err));
+        // Marca de tiempo (igual que en Entregas) para que un dispositivo con datos
+        // viejos no pise las etiquetas más nuevas de otro dispositivo.
+        const ts = Date.now();
+        localStorage.setItem('cargasDiaTs', String(ts));
+        dbFirebase.ref().update({
+            'cargasDiaTs': ts,
+            'cargasDia': datos
+        }).catch(err => console.error("No se pudo sincronizar cargasDia:", err));
     }
 
     // --- SINCRONIZACIÓN DE "CARGAS DE ENTREGAS DEL DÍA" ---
@@ -4522,8 +4528,34 @@ function obtenerCargasDia() {
     // llegó de Firebase sin el campo "asignaciones"), lo reparamos acá para que el
     // resto de la app nunca reciba una forma inesperada y truene al leerla.
     if (!datos || datos.fecha !== hoy || typeof datos.asignaciones !== 'object' || datos.asignaciones === null) {
+        // Solo se arma vacío en memoria. NO se guarda ni se sube a la nube aquí:
+        // se guardará únicamente cuando el usuario asigne o quite una etiqueta.
+        // Antes se subía el vacío a Firebase al abrir la app y borraba las etiquetas.
         datos = { fecha: hoy, asignaciones: {} };
-        guardarCargasDia(datos);
+    }
+    // Las etiquetas se guardan por posición del cliente, pero junto con su nombre.
+    // Si la lista cambió (cliente nuevo o eliminado) y el nombre ya no está en esa
+    // posición, la etiqueta se mueve al cliente correcto, o se descarta si ya no existe.
+    // Solo se corrige en memoria; se guarda la próxima vez que se asigne o quite una.
+    // Etiquetas sin nombre guardado (datos anteriores) se dejan tal cual.
+    if (datos.nombres && typeof datos.nombres === 'object' && clientesData.length > 0) {
+        const nuevasAsig = {}, nuevosNombres = {};
+        Object.keys(datos.asignaciones).forEach(k => {
+            const nombre = datos.nombres[k];
+            const idx = parseInt(k, 10);
+            if (!nombre || (clientesData[idx] && clientesData[idx].name === nombre)) {
+                nuevasAsig[k] = datos.asignaciones[k];
+                if (nombre) nuevosNombres[k] = nombre;
+                return;
+            }
+            const nuevoIdx = clientesData.findIndex((c, i) => c.name === nombre && !(i in nuevasAsig));
+            if (nuevoIdx !== -1) {
+                nuevasAsig[nuevoIdx] = datos.asignaciones[k];
+                nuevosNombres[nuevoIdx] = nombre;
+            }
+        });
+        datos.asignaciones = nuevasAsig;
+        datos.nombres = nuevosNombres;
     }
     return datos;
 }
@@ -4551,6 +4583,8 @@ function asignarCargaSeleccionados(idEtiqueta) {
     seleccionados.forEach(chk => {
         const idx = parseInt(chk.getAttribute('data-index'), 10);
         datos.asignaciones[idx] = idEtiqueta;
+        if (!datos.nombres) datos.nombres = {};
+        if (clientesData[idx]) datos.nombres[idx] = clientesData[idx].name;
     });
     guardarCargasDia(datos);
     renderRuta();
@@ -13607,11 +13641,74 @@ function renderClientes(busqueda = "") {
         renderHistorial();
     }
 
+    // Marca de tiempo más reciente que sabemos que ya llegó a la nube para 'cargasDia'.
+    let cargasDiaTsNubeConocido = 0;
+
     function recibirCargasDiaDeFirebase(snapshot) {
         const datos = snapshot.val();
         if (!datos) return;
-        localStorage.setItem('cargasDia', JSON.stringify(datos));
-        renderRuta();
+        // Si lo guardado localmente es más nuevo que lo último confirmado en la nube,
+        // este snapshot es un eco viejo y no se adopta (no pisa tus etiquetas).
+        dbFirebase.ref('cargasDiaTs').once('value')
+            .then(function (snapTs) {
+                const tsNubeFresco = snapTs.val() || 0;
+                cargasDiaTsNubeConocido = Math.max(cargasDiaTsNubeConocido, tsNubeFresco);
+                const tsLocal = parseInt(localStorage.getItem('cargasDiaTs') || '0', 10);
+                if (tsLocal > cargasDiaTsNubeConocido) return;
+                localStorage.setItem('cargasDia', JSON.stringify(datos));
+                renderRuta();
+            })
+            .catch(function (err) {
+                console.error("No se pudo verificar cargasDiaTs al recibir cargasDia:", err);
+            });
+    }
+
+    // Sincronización inicial de cargasDia: misma lógica que cargasEntregasDia.
+    function iniciarSincronizacionCargasDia() {
+        const refDatos = dbFirebase.ref('cargasDia');
+        const refTs = dbFirebase.ref('cargasDiaTs');
+        return Promise.all([refDatos.once('value'), refTs.once('value')])
+            .then(function ([snapDatos, snapTs]) {
+                const datosNube = snapDatos.val();
+                const tsNube = snapTs.val() || 0;
+                const tsLocal = parseInt(localStorage.getItem('cargasDiaTs') || '0', 10);
+                cargasDiaTsNubeConocido = tsNube;
+
+                if (tsLocal > tsNube) {
+                    // Hay cambios locales que no llegaron a la nube: se conservan y se re-suben.
+                    const datosLocal = JSON.parse(localStorage.getItem('cargasDia') || 'null');
+                    if (datosLocal && typeof datosLocal.asignaciones === 'object' && datosLocal.asignaciones !== null) {
+                        let combinado = datosLocal;
+                        if (datosNube && datosNube.fecha === datosLocal.fecha && datosNube.asignaciones) {
+                            combinado = Object.assign({}, datosLocal, {
+                                asignaciones: Object.assign({}, datosNube.asignaciones, datosLocal.asignaciones)
+                            });
+                        }
+                        localStorage.setItem('cargasDia', JSON.stringify(combinado));
+                        refDatos.set(combinado)
+                            .catch(err => console.error("No se pudo re-subir cargasDia local:", err));
+                        refTs.set(tsLocal)
+                            .catch(err => console.error("No se pudo re-subir cargasDiaTs local:", err));
+                    }
+                } else if (datosNube) {
+                    localStorage.setItem('cargasDia', JSON.stringify(datosNube));
+                    if (tsNube) localStorage.setItem('cargasDiaTs', String(tsNube));
+                }
+            })
+            .catch(function (err) {
+                console.error("No se pudo verificar cargasDia en Firebase antes de sincronizar:", err);
+            })
+            .then(function () {
+                refTs.on('value', function (snap) {
+                    const v = snap.val();
+                    if (typeof v === 'number') cargasDiaTsNubeConocido = v;
+                }, function (err) {
+                    console.error("No se pudo escuchar cambios de cargasDiaTs:", err);
+                });
+                refDatos.on('value', recibirCargasDiaDeFirebase, function (err) {
+                    console.error("No se pudo escuchar cambios de cargasDia:", err);
+                });
+            });
     }
 
     // Marca de tiempo más reciente que sabemos que ya llegó a la nube para
@@ -14094,7 +14191,7 @@ function renderClientes(busqueda = "") {
             iniciarSincronizacion('productos', recibirProductosDeFirebase),
             iniciarSincronizacion('etiquetasClientes', recibirEtiquetasClientesDeFirebase),
             iniciarSincronizacion('leyendaGestion', recibirLeyendaGestionDeFirebase),
-            iniciarSincronizacion('cargasDia', recibirCargasDiaDeFirebase),
+            iniciarSincronizacionCargasDia(),
             iniciarSincronizacionCargasEntregasDia(),
             iniciarSincronizacionCargasRealesDia(),
             iniciarSincronizacion('ajustesCargasDia', recibirAjustesCargasDiaDeFirebase),
