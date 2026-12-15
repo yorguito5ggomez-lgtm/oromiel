@@ -10892,7 +10892,7 @@ function renderVentasHoy(busqueda = "") {
             </div>
             <div style="padding:10px 15px; background:#fafafa; font-size:13px;">
                 ${detalleProductos ? `🛒 ${detalleProductos}<br>` : ""}
-                ${visita.pagado ? `<span style="color:#28a745;">✅ Pagó todo</span>` : `<span style="color:#c0392b;">🕒 Quedó debiendo $${saldoVisita(visita).toLocaleString("es-CO")}</span>`}
+                ${visita.pagado ? `<span style="color:#28a745;">✅ Pagó todo</span>${etiquetaMedioPagoVenta(visita)}` : `<span style="color:#c0392b;">🕒 Quedó debiendo $${saldoVisita(visita).toLocaleString("es-CO")}</span>`}
                 <div style="margin-top:8px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                     <span style="color:#777;">📅 ${formatFechaBonita(visita.fecha)}</span>
                     <button onclick="toggleEditarVenta(${realIndex}, ${vi})" style="background:#eee; border:1px solid #ccc; padding:4px 8px; border-radius:4px; font-size:12px; cursor:pointer;">✏️ Editar pedido</button>
@@ -10916,6 +10916,7 @@ function renderVentasHoy(busqueda = "") {
                         Total a cobrar: <span id="edit-fact-total-${realIndex}-${vi}">$${(visita.totalCobro || 0).toLocaleString("es-CO")}</span>
                         · Ganancia: <span id="edit-fact-ganancia-${realIndex}-${vi}">$${(visita.ganancia || 0).toLocaleString("es-CO")}</span>
                     </div>
+                    <div id="edit-medio-${realIndex}-${vi}" style="margin-bottom:10px;">${medioPagoEdicionHtml(realIndex, vi)}</div>
                     <div style="display:flex; gap:8px; flex-wrap:wrap;">
                         <button onclick="guardarEdicionVenta(${realIndex}, ${vi}, true)" style="background:#28a745; color:white; border:none; padding:8px 12px; border-radius:4px; font-weight:bold; font-size:13px;">✅ Guardar y pagó todo</button>
                         <button onclick="guardarEdicionVenta(${realIndex}, ${vi}, false)" style="background:#e67e22; color:white; border:none; padding:8px 12px; border-radius:4px; font-weight:bold; font-size:13px;">🕒 Guardar y quedó debiendo</button>
@@ -10989,7 +10990,93 @@ function eliminarVenta(realIndex, vi) {
 function toggleEditarVenta(realIndex, vi) {
     const row = document.getElementById(`edit-venta-${realIndex}-${vi}`);
     if (!row) return;
-    row.style.display = (row.style.display === "none" || row.style.display === "") ? "block" : "none";
+    const abrir = (row.style.display === "none" || row.style.display === "");
+    row.style.display = abrir ? "block" : "none";
+    // Al abrir o cerrar se descarta cualquier selección de medio de pago a medias.
+    delete medioPagoEdicion[`${realIndex}-${vi}`];
+    const medioEl = document.getElementById(`edit-medio-${realIndex}-${vi}`);
+    if (medioEl) medioEl.innerHTML = medioPagoEdicionHtml(realIndex, vi);
+}
+
+// ---- Medio de pago al EDITAR una venta de "Ventas hoy" ----
+// Estado en memoria por venta: { medio, efectivo, tocado }. "tocado" = la persona lo cambió
+// a mano; si no lo tocó, al guardar se conserva el comportamiento anterior (reajustar al nuevo total).
+let medioPagoEdicion = {};
+
+function etiquetaMedioPagoVenta(visita) {
+    const n = nombreMedioPago(visita && visita.medioPago);
+    if (!n) return "";
+    const icono = ({ efectivo: "💵", transferencia: "📲", mixto: "🔀" })[visita.medioPago] || "";
+    let extra = "";
+    if (visita.medioPago === "mixto") {
+        extra = ` ($${(visita.pagoEfectivo || 0).toLocaleString("es-CO")} efectivo + $${(visita.pagoTransferencia || 0).toLocaleString("es-CO")} transf.)`;
+    }
+    return ` <span style="color:#6B3A1D;">· ${icono} ${n}${extra}</span>`;
+}
+
+function estadoMedioPagoEdicion(realIndex, vi) {
+    const k = `${realIndex}-${vi}`;
+    if (!medioPagoEdicion[k]) {
+        const cliente = clientesData[realIndex];
+        const visita = cliente && cliente.visitas ? cliente.visitas[vi] : null;
+        medioPagoEdicion[k] = {
+            medio: (visita && visita.pagado && visita.medioPago) ? visita.medioPago : "",
+            efectivo: (visita && visita.medioPago === "mixto") ? (visita.pagoEfectivo || 0) : 0,
+            tocado: false
+        };
+    }
+    return medioPagoEdicion[k];
+}
+
+// Total a cobrar según lo que hay escrito ahora en el panel de edición.
+function totalCobroEdicionVenta(realIndex, vi) {
+    let total = 0;
+    productosData.forEach((p, i) => {
+        const vendEl = document.getElementById(`edit-fact-vend-${realIndex}-${vi}-${i}`);
+        const devEl = document.getElementById(`edit-fact-dev-${realIndex}-${vi}-${i}`);
+        const vend = vendEl ? (parseFloat(vendEl.value) || 0) : 0;
+        const dev = devEl ? (parseFloat(devEl.value) || 0) : 0;
+        total += (vend - dev) * p.precioVenta;
+    });
+    return total;
+}
+
+function medioPagoEdicionHtml(realIndex, vi) {
+    const m = estadoMedioPagoEdicion(realIndex, vi);
+    const boton = (clave, texto) => `<button type="button" onclick="elegirMedioPagoEdicion(${realIndex}, ${vi}, '${clave}')" style="flex:1; padding:9px 4px; border-radius:8px; font-size:13px; font-weight:bold; cursor:pointer; border:2px solid #6B3A1D; background:${m.medio === clave ? '#6B3A1D' : '#fff'}; color:${m.medio === clave ? '#fff' : '#6B3A1D'};">${texto}</button>`;
+    let html = `<div style="font-size:12px; color:#777; margin-bottom:6px;">Medio de pago (se aplica al guardar como "pagó todo"):</div>
+        <div style="display:flex; gap:6px;">${boton('efectivo', '💵 Efectivo')}${boton('transferencia', '📲 Transferencia')}${boton('mixto', '🔀 Mixto')}</div>`;
+    if (m.medio === 'mixto') {
+        const total = totalCobroEdicionVenta(realIndex, vi);
+        const resto = Math.max(0, total - (m.efectivo || 0));
+        html += `<div style="margin-top:8px; font-size:13px;">
+            <label style="font-size:12px; color:#777;">Pagó en efectivo ($):</label>
+            <input type="number" inputmode="numeric" min="0" value="${m.efectivo ? m.efectivo : ''}" oninput="actualizarEfectivoMixtoEdicion(${realIndex}, ${vi}, this.value)" style="margin-top:4px; width:100%; box-sizing:border-box; padding:8px; border:1px solid #ccc; border-radius:6px;">
+            <div style="margin-top:6px;">Por transferencia: <strong id="edit-medio-resto-${realIndex}-${vi}">$${resto.toLocaleString("es-CO")}</strong></div>
+        </div>`;
+    }
+    return html;
+}
+
+function elegirMedioPagoEdicion(realIndex, vi, medio) {
+    const m = estadoMedioPagoEdicion(realIndex, vi);
+    m.medio = medio;
+    if (medio !== 'mixto') m.efectivo = 0;
+    m.tocado = true;
+    const el = document.getElementById(`edit-medio-${realIndex}-${vi}`);
+    if (el) el.innerHTML = medioPagoEdicionHtml(realIndex, vi);
+}
+
+function actualizarEfectivoMixtoEdicion(realIndex, vi, valor) {
+    const m = estadoMedioPagoEdicion(realIndex, vi);
+    m.medio = 'mixto';
+    m.tocado = true;
+    m.efectivo = Math.max(0, Math.round(parseFloat(valor) || 0));
+    const restoEl = document.getElementById(`edit-medio-resto-${realIndex}-${vi}`);
+    if (restoEl) {
+        const resto = Math.max(0, totalCobroEdicionVenta(realIndex, vi) - m.efectivo);
+        restoEl.innerText = "$" + resto.toLocaleString("es-CO");
+    }
 }
 
 function guardarEdicionVenta(realIndex, vi, pagoCompleto) {
@@ -11026,6 +11113,34 @@ function guardarEdicionVenta(realIndex, vi, pagoCompleto) {
     });
 
     if (bloqueaPorSaldoNegativo(totalCobro, ganancia)) return;
+
+    // --- Medio de pago (validado antes de modificar nada) ---
+    // Solo aplica si la venta queda pagada y hay algo que cobrar. Si la venta estaba
+    // "debiendo" y ahora pasa a pagada, es obligatorio elegir cómo pagó.
+    const mEdicion = estadoMedioPagoEdicion(realIndex, vi);
+    const quedaraPagada = totalCobro <= 0 || pagoCompleto;
+    let nuevosDatosMedio = null;
+    if (quedaraPagada && totalCobro > 0) {
+        const eraDebiendo = !visita.pagado;
+        if (mEdicion.tocado || eraDebiendo) {
+            if (!mEdicion.medio) {
+                alert("Elige cómo pagó el cliente: Efectivo, Transferencia o Mixto.");
+                return;
+            }
+            if (mEdicion.medio === 'efectivo') {
+                nuevosDatosMedio = { medioPago: 'efectivo', pagoEfectivo: totalCobro, pagoTransferencia: 0 };
+            } else if (mEdicion.medio === 'transferencia') {
+                nuevosDatosMedio = { medioPago: 'transferencia', pagoEfectivo: 0, pagoTransferencia: totalCobro };
+            } else {
+                const ef = Math.round(mEdicion.efectivo || 0);
+                if (!(ef > 0) || ef >= totalCobro) {
+                    alert("En pago mixto escribe cuánto pagó en efectivo (más de $0 y menos que el total). El resto se cuenta como transferencia.");
+                    return;
+                }
+                nuevosDatosMedio = { medioPago: 'mixto', pagoEfectivo: ef, pagoTransferencia: totalCobro - ef };
+            }
+        }
+    }
 
     guardarEnHistorial();
 
@@ -11066,8 +11181,11 @@ function guardarEdicionVenta(realIndex, vi, pagoCompleto) {
     const abonoPrevio = visita.pagado ? 0 : (visita.montoPagado || 0);
     visita.pagado = quedoPagado;
     visita.montoPagado = quedoPagado ? totalCobro : Math.min(abonoPrevio, totalCobro);
-    // Si la venta tenía medio de pago (efectivo/transferencia), se ajusta al nuevo total.
-    if (visita.medioPago) {
+    // Si la persona eligió/cambió el medio de pago, se aplica tal cual.
+    if (nuevosDatosMedio) {
+        Object.assign(visita, nuevosDatosMedio);
+    } else if (visita.medioPago) {
+    // Si no lo tocó y la venta ya tenía medio de pago, se ajusta al nuevo total.
         if (!quedoPagado) {
             delete visita.medioPago; delete visita.pagoEfectivo; delete visita.pagoTransferencia;
         } else if (visita.medioPago === 'efectivo') {
@@ -11080,6 +11198,7 @@ function guardarEdicionVenta(realIndex, vi, pagoCompleto) {
         }
     }
 
+    delete medioPagoEdicion[`${realIndex}-${vi}`];
     guardarClientes();
     limpiarBorradoresPorPrefijos([`edit-fact-vend-${realIndex}-${vi}-`, `edit-fact-obs-${realIndex}-${vi}-`, `edit-fact-dev-${realIndex}-${vi}-`]);
 
