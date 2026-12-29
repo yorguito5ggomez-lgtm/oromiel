@@ -1406,15 +1406,156 @@ button.btn-etiqueta[style] { background:var(--tbg) !important; color:var(--tfg) 
     // un cliente real) con la hora de este guardado. Es la pieza clave para que
     // recibirClientesDeFirebase() pueda distinguir, al abrir la app, si lo que
     // hay en la nube es más nuevo o más viejo que lo que ya tenías en el teléfono.
-    function subirClientesAFirebase() {
-        const mapaClientes = {};
-        clientesData.forEach(c => {
-            mapaClientes[c.id] = c;
-        });
-        mapaClientes["_meta"] = { ultimaModificacion: Date.now() };
-        dbFirebase.ref('clientes').set(mapaClientes)
-            .catch(err => console.error("No se pudo sincronizar con Firebase:", err));
+    // --- CAMBIOS SIMULTÁNEOS: cada celular sube SOLO los clientes que él modificó ---
+    // "Base" = huella de cada cliente tal como la nube ya lo confirmó. Comparando contra ella
+    // se sabe qué cambió este celular (aunque se haya cerrado la app sin señal).
+    //MERGE-INICIO
+    var subidasEnVuelo = 0;
+    const enviado = {}; // id -> { h: huella de lo último enviado y aún sin confirmar, n: envíos pendientes }
+    function baseEfectiva() {
+        const b = leerBaseClientes();
+        if (b) Object.keys(enviado).forEach(function (id) { if (enviado[id].h) b[id] = enviado[id].h; });
+        return b;
     }
+    function formaNube(v) { // como lo devuelve Firebase: sin vacíos y con claves ordenadas
+        if (typeof v === 'string') return limpiarTexto(v);
+        if (v === null || v === undefined) return undefined;
+        if (typeof v !== 'object') return v;
+        const r = {}; let hay = false;
+        Object.keys(v).sort().forEach(function (k) {
+            const x = formaNube(v[k]);
+            if (x !== undefined) { r[k] = x; hay = true; }
+        });
+        return hay ? r : undefined;
+    }
+    function huella(v) {
+        const t = JSON.stringify(formaNube(v)) || '';
+        let a = 5381, b = 52711;
+        for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); a = (a * 33 ^ c) >>> 0; b = (b * 31 + c) >>> 0; }
+        return a.toString(36) + b.toString(36) + t.length;
+    }
+    const LISTAS_CLIENTE = ['visitas', 'pedidosContraEntrega'];
+    function lista(v) { return v ? Object.values(v) : []; }
+    function huellaCliente(c) {
+        const resto = Object.assign({}, c); delete resto.orden;
+        LISTAS_CLIENTE.forEach(function (k) { delete resto[k]; });
+        const h = { r: huella(resto), o: c.orden };
+        LISTAS_CLIENTE.forEach(function (k) { h[k] = lista(c[k]).map(huella); });
+        return h;
+    }
+    function mismoContenido(a, b) {
+        return a.r === b.r && LISTAS_CLIENTE.every(function (k) { return a[k].join() === b[k].join(); });
+    }
+    function leerBaseClientes() {
+        try { return JSON.parse(localStorage.getItem('clientesBaseOromiel')); } catch (e) { return null; }
+    }
+    function guardarBaseClientes(base) {
+        try { localStorage.setItem('clientesBaseOromiel', JSON.stringify(base)); }
+        catch (e) { console.error('No se pudo guardar la base de sincronización:', e); }
+    }
+
+    // Decide qué queda en la nube para UN cliente. "nube" es lo que hay en el servidor en ese momento.
+    function resolverCliente(mio, nube, antes) {
+        if (!mio) { // lo borré: solo se borra si el otro celular no lo cambió
+            return (!nube || mismoContenido(huellaCliente(nube), antes)) ? null : undefined;
+        }
+        if (!nube) return mio;
+        if (!antes) return mio;
+        return combinarClientes([mio], { [mio.id]: nube }, { [mio.id]: antes })[0];
+    }
+
+    function subirClientesAFirebase() {
+        const base = baseEfectiva() || {};
+        const mios = {}, pendientes = [];
+        clientesData.forEach(function (c) {
+            mios[c.id] = c;
+            const antes = base[c.id], h = huellaCliente(c);
+            if (!antes || !mismoContenido(h, antes) || h.o !== antes.o) pendientes.push(c.id);
+        });
+        Object.keys(base).forEach(function (id) { if (!mios[id] && !(enviado[id] && !enviado[id].h)) pendientes.push(id); });
+        if (!pendientes.length) return;
+
+        // Se prepara todo antes de enviar: Firebase avisa nuestro propio cambio al instante.
+        const envios = pendientes.map(function (id) {
+            return { id: id, mio: mios[id] ? JSON.parse(JSON.stringify(mios[id])) : null, antes: base[id] };
+        });
+        subidasEnVuelo += envios.length + 1;
+        envios.forEach(function (e) {
+            // Se anota justo antes de SU envío (no antes), para no confundir lo que aún no ha salido
+            enviado[e.id] = { h: e.mio ? huellaCliente(e.mio) : null, n: (enviado[e.id] ? enviado[e.id].n : 0) + 1 };
+            // transaction: si el otro celular cambió este cliente, el servidor obliga a unir de nuevo
+            dbFirebase.ref('clientes/' + e.id).transaction(function (actual) {
+                return resolverCliente(e.mio, actual ? limpiarDatos(actual) : null, e.antes);
+            })
+                .then(function (res) {
+                    const b = leerBaseClientes() || {};
+                    const quedo = res && res.snapshot && res.snapshot.val();
+                    // La base nunca puede adelantarse a lo que este celular ya tiene en pantalla:
+                    // si no, lo nuevo del otro parecería borrado aquí.
+                    const servidor = quedo ? huellaCliente(limpiarDatos(quedo)) : null;
+                    const local = clientesData.find(function (c) { return String(c.id) === String(e.id); });
+                    if (servidor && local && mismoContenido(huellaCliente(local), servidor)) b[e.id] = servidor;
+                    else if (e.mio) b[e.id] = huellaCliente(e.mio);
+                    else if (!servidor) delete b[e.id];
+                    guardarBaseClientes(b);
+                    marcarSubidaOk();
+                })
+                .catch(function (err) { marcarFalloSubida(err && err.message); })
+                .then(function () { subidasEnVuelo--; if (--enviado[e.id].n === 0) delete enviado[e.id]; });
+        });
+        dbFirebase.ref('clientes/_meta').set({ ultimaModificacion: Date.now() })
+            .catch(err => console.error("No se pudo sincronizar con Firebase:", err))
+            .then(function () { subidasEnVuelo--; });
+    }
+
+    // Une una lista (ventas o pedidos) de un cliente que cambió en los dos lados.
+    function unirLista(mia, nube, baseH) {
+        const hm = mia.map(huella), hn = nube.map(huella);
+        if (hm.join() === baseH.join()) return nube;
+        if (hn.join() === baseH.join()) return mia;
+        const quite = baseH.filter(function (h) { return hm.indexOf(h) === -1; });
+        // Si el otro también cambió algo que yo cambié, queda lo de este celular
+        if (quite.some(function (h) { return hn.indexOf(h) === -1; })) return mia;
+        // Si no: lo de la nube, menos lo que yo quité, más lo que yo agregué
+        return nube.filter(function (x, i) { return quite.indexOf(hn[i]) === -1; })
+            .concat(mia.filter(function (x, i) { return baseH.indexOf(hm[i]) === -1 && hn.indexOf(hm[i]) === -1; }));
+    }
+
+    // Combina lo de este celular (locales) con lo que llega de la nube (mapa id -> cliente).
+    function combinarClientes(locales, mapaNube, base) {
+        const resultado = [], vistos = {};
+        locales.forEach(function (mio) {
+            const antes = base[mio.id], nube = mapaNube[mio.id];
+            vistos[mio.id] = true;
+            if (!nube) { // no está en la nube: nuevo aquí, o borrado en el otro celular
+                if (!antes || !mismoContenido(huellaCliente(mio), antes)) resultado.push(mio);
+                return;
+            }
+            if (!antes) { resultado.push(nube); return; }
+            const hm = huellaCliente(mio), hn = huellaCliente(nube);
+            const ordenFinal = hm.o !== antes.o ? mio.orden : nube.orden;
+            let c;
+            if (mismoContenido(hm, antes)) c = Object.assign({}, nube);
+            else if (mismoContenido(hn, antes)) c = Object.assign({}, mio);
+            else {
+                c = Object.assign({}, hm.r !== antes.r ? mio : nube);
+                LISTAS_CLIENTE.forEach(function (k) {
+                    const u = unirLista(lista(mio[k]), lista(nube[k]), antes[k]);
+                    if (u.length || mio[k] || nube[k]) c[k] = u;
+                });
+            }
+            c.orden = ordenFinal;
+            resultado.push(c);
+        });
+        Object.keys(mapaNube).forEach(function (id) {
+            if (vistos[id]) return;
+            // Lo borré yo (y nadie más lo tocó): sigue borrado
+            if (base[id] && mismoContenido(huellaCliente(mapaNube[id]), base[id])) return;
+            resultado.push(mapaNube[id]);
+        });
+        return resultado;
+    }
+    //MERGE-FIN
 
     // Mantiene el campo "orden" de cada cliente igual a su posición real en la
     // lista. Es necesario porque Firebase no garantiza mantener el mismo orden
@@ -13819,12 +13960,14 @@ function renderClientes(busqueda = "") {
         // la nube se ponga al día.
         // Protección extra: si la copia de ESTE navegador no tiene ningún historial (copia vacía o
         // clientes de fábrica) y la nube sí tiene datos, se adopta la nube, sin importar las fechas.
-        if (modificacionLocal > modificacionRemota && !datosSinHistorial()) {
+        const base = baseEfectiva();
+        // Primera vez con esta versión (todavía no hay base): se usa la comparación por fecha de antes.
+        if (!base && modificacionLocal > modificacionRemota && !datosSinHistorial()) {
             subirClientesAFirebase();
             return;
         }
 
-        const listaRecibida = Object.values(mapaClientes);
+        const listaRecibida = base ? combinarClientes(clientesData, mapaClientes, base) : Object.values(mapaClientes);
         // Usamos el campo "orden" (y no el orden de llegada de Firebase) para
         // respetar el orden que armaste manualmente arrastrando clientes.
         listaRecibida.sort((a, b) => (a.orden ?? 0) - (b.orden ?? 0));
@@ -13834,6 +13977,14 @@ function renderClientes(busqueda = "") {
         normalizarIndicadoresClientes(clientesData);
         localStorage.setItem('clientesOromiel', JSON.stringify(clientesData));
         localStorage.setItem('clientesOromielUltimaModificacion', String(modificacionRemota));
+
+        // La base solo avanza con datos ya confirmados (no con el eco de lo que aún va subiendo)
+        if (!subidasEnVuelo) {
+            const nuevaBase = {};
+            Object.keys(mapaClientes).forEach(function (id) { nuevaBase[id] = huellaCliente(mapaClientes[id]); });
+            guardarBaseClientes(nuevaBase);
+            subirClientesAFirebase(); // sube lo pendiente de este celular, si hay
+        }
 
         renderClientes();
         renderInactivos();
