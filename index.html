@@ -577,6 +577,7 @@ button.btn-etiqueta[style] { background:var(--tbg) !important; color:var(--tfg) 
 
     <div id="ruta" class="tab-content">
         <h2 id="titulo-ruta-dia">📋 Clientes por visitar</h2>
+        <div style="display:inline-block; background:#e6f4ea; padding:10px 16px; border-radius:6px; font-size:14px; margin-bottom:14px;">Vendido hoy: <strong id="total-vendido-ruta">$0</strong></div>
         <div id="aviso-no-habil" style="display:none; background:#fff3cd; border:1px solid #ffe58f; border-radius:10px; padding:10px 14px; margin-bottom:14px; font-size:13px; box-shadow:0 1px 3px rgba(0,0,0,0.06);"></div>
         <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:16px;">
             <button onclick="abrirVentaRapida()" style="background:#6B3A1D; color:white; border:none; padding:10px 16px; border-radius:8px; cursor:pointer; font-size:14px; font-weight:600; box-shadow:0 1px 3px rgba(0,0,0,0.15);">⚡ Venta rápida (sin cliente)</button>
@@ -3793,7 +3794,30 @@ function contarPendientesRutaHoy() {
     return clientesData.filter(c => clienteDebeVisitarseHoy(c, hoy)).length;
 }
 
+// Etiqueta informativa de Ruta: mismo cálculo que "Ventas totales", siempre del día de hoy.
+function actualizarVendidoHoyRuta() {
+    const el = document.getElementById("total-vendido-ruta");
+    if (!el) return;
+    const hoy = hoyISO();
+    let total = 0;
+    clientesData.forEach(cliente => {
+        if (cliente.inactivo) return;
+        (cliente.visitas || []).forEach(v => {
+            if (v.fecha === hoy && v.estado === "Venta") total += v.totalCobro || 0;
+        });
+    });
+    const agregados = calcularAgregadoProductosDia(hoy);
+    const ajustes = obtenerAjustesResumenDia(hoy);
+    Object.keys(ajustes).forEach(id => {
+        const p = productosData.find(pr => pr.id === id);
+        if (!p) return;
+        total += ((ajustes[id].vendido || 0) - ((agregados[id] || {}).vendido || 0)) * p.precioVenta;
+    });
+    el.innerText = "$" + total.toLocaleString("es-CO");
+}
+
 function renderRuta() {
+    actualizarVendidoHoyRuta();
     const estadoFormularioRuta = capturarEstadoFormularioRuta();
     const hoy = hoyISO();
     // La fecha de "Reagendar seleccionados" se reconstruye con el resto de la lista;
@@ -10836,6 +10860,7 @@ function actualizarFilaResumenVentaDia(fecha, productoId) {
 // tabla de productos ni la lista de ventas), para usarlos tras una edición rápida
 // del resumen que no debe reconstruir toda la pestaña.
 function actualizarTotalesTopVentasHoy(fechaConsulta) {
+    actualizarVendidoHoyRuta();
     const busqueda = document.getElementById('buscar-venta-hoy') ? document.getElementById('buscar-venta-hoy').value : "";
     const hoyReal = hoyISO();
 
@@ -10897,8 +10922,8 @@ function actualizarTotalesTopVentasHoy(fechaConsulta) {
     if (sinPendientesEl) sinPendientesEl.innerText = "$" + totalSinPendientesHoy.toLocaleString("es-CO");
     if (debiendoEl) debiendoEl.innerText = "$" + totalDebiendoHoy.toLocaleString("es-CO");
     if (liquidoEl) liquidoEl.innerText = "$" + totalLiquidoHoy.toLocaleString("es-CO");
-    // "Ganancia repartidor" = 60% de la ganancia; "Otros" = el 40% restante.
-    const gananciaRepartidorHoy = Math.round(totalGananciaHoy * 0.6);
+    // "Ganancia repartidor" = 10% de las ventas totales; "Otros" = ganancia menos ese 10%.
+    const gananciaRepartidorHoy = Math.round(totalVendidoHoy * 0.1);
     const gananciaOtrosHoy = totalGananciaHoy - gananciaRepartidorHoy;
     if (gananciaEl) gananciaEl.innerText = "$" + gananciaOtrosHoy.toLocaleString("es-CO");
     const gananciaRepartidorEl = document.getElementById("total-ganancia-repartidor-hoy");
@@ -10982,6 +11007,7 @@ function irAVentasDeHoy() {
 }
 
 function renderVentasHoy(busqueda = "") {
+    actualizarVendidoHoyRuta();
     const contenedor = document.getElementById("lista-ventas-hoy");
     if (!contenedor) return;
     contenedor.innerHTML = "";
@@ -11058,8 +11084,8 @@ function renderVentasHoy(busqueda = "") {
     if (sinPendientesEl) sinPendientesEl.innerText = "$" + totalSinPendientesHoy.toLocaleString("es-CO");
     if (debiendoEl) debiendoEl.innerText = "$" + totalDebiendoHoy.toLocaleString("es-CO");
     if (liquidoEl) liquidoEl.innerText = "$" + totalLiquidoHoy.toLocaleString("es-CO");
-    // "Ganancia repartidor" = 60% de la ganancia; "Otros" = el 40% restante.
-    const gananciaRepartidorHoy = Math.round(totalGananciaHoy * 0.6);
+    // "Ganancia repartidor" = 10% de las ventas totales; "Otros" = ganancia menos ese 10%.
+    const gananciaRepartidorHoy = Math.round(totalVendidoHoy * 0.1);
     const gananciaOtrosHoy = totalGananciaHoy - gananciaRepartidorHoy;
     if (gananciaEl) gananciaEl.innerText = "$" + gananciaOtrosHoy.toLocaleString("es-CO");
     const gananciaRepartidorEl = document.getElementById("total-ganancia-repartidor-hoy");
