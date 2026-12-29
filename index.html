@@ -1211,6 +1211,33 @@ button.btn-etiqueta[style] { background:var(--tbg) !important; color:var(--tfg) 
         });
     }
 
+    // --- SEGURIDAD: todo lo que llega de la nube se trata como TEXTO, nunca como código ---
+    // Otro usuario podría escribir en un nombre o nota algo como <img onerror=...> para que se
+    // ejecute en la sesión del dueño. Aquí se cambian los símbolos que lo permiten por
+    // otros casi iguales a la vista.
+    function limpiarTexto(t) {
+        // enlaces que ejecutan código
+        if (/^(javascript|vbscript|data:text)/i.test(t.replace(/[\u0000-\u0020]/g, ''))) return '';
+        if (/^https?:\/\//i.test(t)) {
+            return t.replace(/["'<>\\`\s]/g, function (ch) { return '%' + ch.charCodeAt(0).toString(16).padStart(2, '0').toUpperCase(); });
+        }
+        return t.replace(/&(?=#|[a-z][a-z0-9]*;)/gi, '＆')
+            .replace(/</g, '‹').replace(/>/g, '›').replace(/"/g, '”')
+            .replace(/'/g, '’').replace(/`/g, '‘').replace(/\\/g, '⧵');
+    }
+    function limpiarDatos(v) {
+        if (typeof v === 'string') return limpiarTexto(v);
+        if (Array.isArray(v)) return v.map(limpiarDatos);
+        if (v && typeof v === 'object') {
+            const limpio = {};
+            Object.keys(v).forEach(function (k) {
+                if (k !== '__proto__') limpio[limpiarTexto(k)] = limpiarDatos(v[k]);
+            });
+            return limpio;
+        }
+        return v;
+    }
+
     // --- ROLES: este usuario solo ve Ruta y Entregas ---
     const UID_AYUDANTE = "MVDGv4QrAvgiC7WWs7PoU8J26I82";
     var esAyudante = false;
@@ -1332,7 +1359,7 @@ button.btn-etiqueta[style] { background:var(--tbg) !important; color:var(--tfg) 
     }
 
     dbFirebase.ref('.info/connected').on('value', function (snap) {
-        nubeConectada = snap.val() === true;
+        nubeConectada = limpiarDatos(snap.val()) === true;
         actualizarIndicadorNube();
     });
 
@@ -8488,7 +8515,7 @@ function soltarArrastreFinAcordeon(event) {
 }
 
 function recibirFinAcordeonOrdenDeFirebase(snapshot) {
-    const datos = snapshot.val();
+    const datos = limpiarDatos(snapshot.val());
     if (!datos) return;
     finAcordeonOrdenData = datos;
     localStorage.setItem('finAcordeonOrdenOromiel', JSON.stringify(finAcordeonOrdenData));
@@ -13496,7 +13523,7 @@ function renderClientes(busqueda = "") {
             .catch(err => console.error("No se pudo sincronizar el QR de pago:", err));
     }
     function recibirQrPagoDeFirebase(snapshot) {
-        const d = snapshot.val();
+        const d = limpiarDatos(snapshot.val());
         if (!d) {
             // La nube aún no tiene QR: si este teléfono ya tiene uno, lo sube.
             const local = leerQrPago();
@@ -13769,7 +13796,7 @@ function renderClientes(busqueda = "") {
             return;
         }
 
-        const mapaClientes = snapshot.val();
+        const mapaClientes = limpiarDatos(snapshot.val());
         if (!mapaClientes) return; // Firebase aún no tiene nada guardado
 
         // Sacamos la marca de tiempo del guardado antes de convertir el resto en
@@ -13820,13 +13847,13 @@ function renderClientes(busqueda = "") {
     let cargasDiaTsNubeConocido = 0;
 
     function recibirCargasDiaDeFirebase(snapshot) {
-        const datos = snapshot.val();
+        const datos = limpiarDatos(snapshot.val());
         if (!datos) return;
         // Si lo guardado localmente es más nuevo que lo último confirmado en la nube,
         // este snapshot es un eco viejo y no se adopta (no pisa tus etiquetas).
         dbFirebase.ref('cargasDiaTs').once('value')
             .then(function (snapTs) {
-                const tsNubeFresco = snapTs.val() || 0;
+                const tsNubeFresco = limpiarDatos(snapTs.val()) || 0;
                 cargasDiaTsNubeConocido = Math.max(cargasDiaTsNubeConocido, tsNubeFresco);
                 const tsLocal = parseInt(localStorage.getItem('cargasDiaTs') || '0', 10);
                 if (tsLocal > cargasDiaTsNubeConocido) return;
@@ -13844,8 +13871,8 @@ function renderClientes(busqueda = "") {
         const refTs = dbFirebase.ref('cargasDiaTs');
         return Promise.all([refDatos.once('value'), refTs.once('value')])
             .then(function ([snapDatos, snapTs]) {
-                const datosNube = snapDatos.val();
-                const tsNube = snapTs.val() || 0;
+                const datosNube = limpiarDatos(snapDatos.val());
+                const tsNube = limpiarDatos(snapTs.val()) || 0;
                 const tsLocal = parseInt(localStorage.getItem('cargasDiaTs') || '0', 10);
                 cargasDiaTsNubeConocido = tsNube;
 
@@ -13875,7 +13902,7 @@ function renderClientes(busqueda = "") {
             })
             .then(function () {
                 refTs.on('value', function (snap) {
-                    const v = snap.val();
+                    const v = limpiarDatos(snap.val());
                     if (typeof v === 'number') cargasDiaTsNubeConocido = v;
                 }, function (err) {
                     console.error("No se pudo escuchar cambios de cargasDiaTs:", err);
@@ -13892,7 +13919,7 @@ function renderClientes(busqueda = "") {
     let cargasEntregasTsNubeConocido = 0;
 
     function recibirCargasEntregasDiaDeFirebase(snapshot) {
-        const datos = snapshot.val();
+        const datos = limpiarDatos(snapshot.val());
         if (!datos) return;
 
         // Si lo que tenemos guardado localmente es más nuevo que lo último que
@@ -13906,7 +13933,7 @@ function renderClientes(busqueda = "") {
         // llegan los listeners de 'cargasEntregasDia' y 'cargasEntregasDiaTs'.
         dbFirebase.ref('cargasEntregasDiaTs').once('value')
             .then(function (snapTs) {
-                const tsNubeFresco = snapTs.val() || 0;
+                const tsNubeFresco = limpiarDatos(snapTs.val()) || 0;
                 cargasEntregasTsNubeConocido = Math.max(cargasEntregasTsNubeConocido, tsNubeFresco);
                 const tsLocal = parseInt(localStorage.getItem('cargasEntregasDiaTs') || '0', 10);
                 if (tsLocal > cargasEntregasTsNubeConocido) return;
@@ -13925,7 +13952,7 @@ function renderClientes(busqueda = "") {
     let cargasRealesTsNubeConocido = 0;
 
     function recibirCargasRealesDiaDeFirebase(snapshot) {
-        const datos = snapshot.val();
+        const datos = limpiarDatos(snapshot.val());
         if (!datos) return;
 
         // Si lo que tenemos guardado localmente es más nuevo que lo último que
@@ -13946,7 +13973,7 @@ function renderClientes(busqueda = "") {
         // directamente en este momento antes de decidir.
         dbFirebase.ref('cargasRealesDiaTs').once('value')
             .then(function (snapTs) {
-                const tsNubeFresco = snapTs.val() || 0;
+                const tsNubeFresco = limpiarDatos(snapTs.val()) || 0;
                 cargasRealesTsNubeConocido = Math.max(cargasRealesTsNubeConocido, tsNubeFresco);
                 const tsLocal = parseInt(localStorage.getItem('cargasRealesDiaTs') || '0', 10);
                 if (tsLocal > cargasRealesTsNubeConocido) return;
@@ -13973,7 +14000,7 @@ function renderClientes(busqueda = "") {
     }
 
     function recibirAjustesCargasDiaDeFirebase(snapshot) {
-        const datos = snapshot.val();
+        const datos = limpiarDatos(snapshot.val());
         if (!datos) return;
         localStorage.setItem('ajustesCargasDia', JSON.stringify(datos));
         renderRuta();
@@ -13990,7 +14017,7 @@ function renderClientes(busqueda = "") {
     }
 
     function recibirCostosVariablesDeFirebase(snapshot) {
-        const datos = snapshot.val();
+        const datos = limpiarDatos(snapshot.val());
         if (!datos) return;
         costosVariablesData = datos;
         localStorage.setItem('costosVariablesOromiel', JSON.stringify(costosVariablesData));
@@ -13998,7 +14025,7 @@ function renderClientes(busqueda = "") {
     }
 
     function recibirIngresosVariablesDeFirebase(snapshot) {
-        const datos = snapshot.val();
+        const datos = limpiarDatos(snapshot.val());
         if (!datos) return;
         ingresosVariablesData = datos;
         localStorage.setItem('ingresosVariablesOromiel', JSON.stringify(ingresosVariablesData));
@@ -14011,7 +14038,7 @@ function renderClientes(busqueda = "") {
     }
 
     function recibirGastosFinanzasDeFirebase(snapshot) {
-        const datos = snapshot.val();
+        const datos = limpiarDatos(snapshot.val());
         if (!datos) return;
         gastosFinanzasData = datos;
         localStorage.setItem('gastosFinanzasOromiel', JSON.stringify(gastosFinanzasData));
@@ -14019,7 +14046,7 @@ function renderClientes(busqueda = "") {
     }
 
     function recibirIngresosFinanzasDeFirebase(snapshot) {
-        const datos = snapshot.val();
+        const datos = limpiarDatos(snapshot.val());
         if (!datos) return;
         ingresosFinanzasData = datos;
         localStorage.setItem('ingresosFinanzasOromiel', JSON.stringify(ingresosFinanzasData));
@@ -14027,7 +14054,7 @@ function renderClientes(busqueda = "") {
     }
 
     function recibirBilleterasDeFirebase(snapshot) {
-        const datos = snapshot.val();
+        const datos = limpiarDatos(snapshot.val());
         if (!datos) return;
         // No pisamos mientras el usuario está editando un saldo a mano.
         const editando = document.activeElement && document.activeElement.tagName === 'INPUT' &&
@@ -14039,7 +14066,7 @@ function renderClientes(busqueda = "") {
     }
 
     function recibirEtiquetasGastosDeFirebase(snapshot) {
-        const datos = snapshot.val();
+        const datos = limpiarDatos(snapshot.val());
         if (!datos) return;
         etiquetasGastosData = Array.isArray(datos) ? datos : Object.values(datos);
         localStorage.setItem('etiquetasGastosOromiel', JSON.stringify(etiquetasGastosData));
@@ -14047,7 +14074,7 @@ function renderClientes(busqueda = "") {
     }
 
     function recibirEtiquetasIngresosDeFirebase(snapshot) {
-        const datos = snapshot.val();
+        const datos = limpiarDatos(snapshot.val());
         if (!datos) return;
         etiquetasIngresosData = Array.isArray(datos) ? datos : Object.values(datos);
         localStorage.setItem('etiquetasIngresosOromiel', JSON.stringify(etiquetasIngresosData));
@@ -14055,7 +14082,7 @@ function renderClientes(busqueda = "") {
     }
 
     function recibirPresupuestosCategoriasDeFirebase(snapshot) {
-        const datos = snapshot.val();
+        const datos = limpiarDatos(snapshot.val());
         if (!datos) return;
         presupuestosCategoriasData = datos;
         localStorage.setItem('presupuestosCategoriasOromiel', JSON.stringify(presupuestosCategoriasData));
@@ -14063,7 +14090,7 @@ function renderClientes(busqueda = "") {
     }
 
     function recibirTransferenciasFinanzasDeFirebase(snapshot) {
-        const datos = snapshot.val();
+        const datos = limpiarDatos(snapshot.val());
         if (!datos) return;
         transferenciasFinanzasData = datos;
         localStorage.setItem('transferenciasFinanzasOromiel', JSON.stringify(transferenciasFinanzasData));
@@ -14071,7 +14098,7 @@ function renderClientes(busqueda = "") {
     }
 
     function recibirGastosFijosMensualesDeFirebase(snapshot) {
-        const datos = snapshot.val();
+        const datos = limpiarDatos(snapshot.val());
         if (!datos) return;
         gastosFijosMensualesData = datos;
         localStorage.setItem('gastosFijosMensualesOromiel', JSON.stringify(gastosFijosMensualesData));
@@ -14079,7 +14106,7 @@ function renderClientes(busqueda = "") {
     }
 
     function recibirCuentasPorPagarDeFirebase(snapshot) {
-        const datos = snapshot.val();
+        const datos = limpiarDatos(snapshot.val());
         if (!datos) return;
         cuentasPorPagarData = Array.isArray(datos) ? datos : Object.values(datos);
         localStorage.setItem('cuentasPorPagarOromiel', JSON.stringify(cuentasPorPagarData));
@@ -14087,7 +14114,7 @@ function renderClientes(busqueda = "") {
     }
 
     function recibirEfectivoPrestadoDeFirebase(snapshot) {
-        const datos = snapshot.val();
+        const datos = limpiarDatos(snapshot.val());
         if (!datos) return;
         efectivoPrestadoData = Array.isArray(datos) ? datos : Object.values(datos);
         localStorage.setItem('efectivoPrestadoOromiel', JSON.stringify(efectivoPrestadoData));
@@ -14095,7 +14122,7 @@ function renderClientes(busqueda = "") {
     }
 
     function recibirMetaMensualDeFirebase(snapshot) {
-        const datos = snapshot.val();
+        const datos = limpiarDatos(snapshot.val());
         if (!datos) return;
         metaMensualData = datos;
         localStorage.setItem('metaMensualOromiel', JSON.stringify(metaMensualData));
@@ -14103,7 +14130,7 @@ function renderClientes(busqueda = "") {
     }
 
     function recibirResumenAjustesProductosDeFirebase(snapshot) {
-        const datos = snapshot.val();
+        const datos = limpiarDatos(snapshot.val());
         if (!datos) return;
         // Misma protección que ya usa "Llevo" en Entregas: si el usuario está
         // escribiendo justo ahora en un input de este resumen (Vendido/Obsequio),
@@ -14121,7 +14148,7 @@ function renderClientes(busqueda = "") {
     }
 
     function recibirCargaRealEntregasDeFirebase(snapshot) {
-        const datos = snapshot.val();
+        const datos = limpiarDatos(snapshot.val());
         if (!datos) return;
         cargaRealEntregasDia = datos;
         localStorage.setItem('cargaRealEntregasDiaOromiel', JSON.stringify(cargaRealEntregasDia));
@@ -14136,7 +14163,7 @@ function renderClientes(busqueda = "") {
     }
 
     function recibirMotosDeFirebase(snapshot) {
-        const datos = snapshot.val();
+        const datos = limpiarDatos(snapshot.val());
         if (!datos) return;
         motosData = datos;
         localStorage.setItem('motosOromiel', JSON.stringify(motosData));
@@ -14146,7 +14173,7 @@ function renderClientes(busqueda = "") {
     }
 
     function recibirEtiquetasClientesDeFirebase(snapshot) {
-        const mapaEtiquetas = snapshot.val();
+        const mapaEtiquetas = limpiarDatos(snapshot.val());
         if (!mapaEtiquetas) return;
         etiquetasClientesData.length = 0;
         etiquetasClientesData.push(...Object.values(mapaEtiquetas));
@@ -14155,7 +14182,7 @@ function renderClientes(busqueda = "") {
     }
 
     function recibirProductosDeFirebase(snapshot) {
-        const mapaProductos = snapshot.val();
+        const mapaProductos = limpiarDatos(snapshot.val());
         if (!mapaProductos) return;
         const listaRecibida = Object.values(mapaProductos);
         listaRecibida.sort((a, b) => (a.orden ?? 0) - (b.orden ?? 0));
@@ -14170,7 +14197,7 @@ function renderClientes(busqueda = "") {
     }
 
     function recibirLeyendaGestionDeFirebase(snapshot) {
-        const datos = snapshot.val();
+        const datos = limpiarDatos(snapshot.val());
         if (!datos) return;
         aplicarOverridesLeyendaGestion(datos);
         localStorage.setItem('leyendaGestionOromiel', JSON.stringify(datos));
@@ -14199,7 +14226,7 @@ function renderClientes(busqueda = "") {
         const ref = dbFirebase.ref(nombreNodo);
         return ref.once('value')
             .then(function (snapshot) {
-                if (snapshot.val()) alRecibir(snapshot);
+                if (limpiarDatos(snapshot.val())) alRecibir(snapshot);
             })
             .catch(function (err) {
                 nodosConFalloLectura.add(nombreNodo);
@@ -14225,8 +14252,8 @@ function renderClientes(busqueda = "") {
         const refTs = dbFirebase.ref('cargasRealesDiaTs');
         return Promise.all([refDatos.once('value'), refTs.once('value')])
             .then(function ([snapDatos, snapTs]) {
-                const datosNube = snapDatos.val();
-                const tsNube = snapTs.val() || 0;
+                const datosNube = limpiarDatos(snapDatos.val());
+                const tsNube = limpiarDatos(snapTs.val()) || 0;
                 const tsLocal = parseInt(localStorage.getItem('cargasRealesDiaTs') || '0', 10);
 
                 cargasRealesTsNubeConocido = tsNube;
@@ -14265,7 +14292,7 @@ function renderClientes(busqueda = "") {
                 // recibirCargasRealesDiaDeFirebase siempre pueda comparar contra la
                 // marca de tiempo real más reciente que ha llegado de la nube.
                 refTs.on('value', function (snap) {
-                    const v = snap.val();
+                    const v = limpiarDatos(snap.val());
                     if (typeof v === 'number') cargasRealesTsNubeConocido = v;
                 }, function (err) {
                     console.error("No se pudo escuchar cambios de cargasRealesDiaTs:", err);
@@ -14289,8 +14316,8 @@ function renderClientes(busqueda = "") {
         const refTs = dbFirebase.ref('cargasEntregasDiaTs');
         return Promise.all([refDatos.once('value'), refTs.once('value')])
             .then(function ([snapDatos, snapTs]) {
-                const datosNube = snapDatos.val();
-                const tsNube = snapTs.val() || 0;
+                const datosNube = limpiarDatos(snapDatos.val());
+                const tsNube = limpiarDatos(snapTs.val()) || 0;
                 const tsLocal = parseInt(localStorage.getItem('cargasEntregasDiaTs') || '0', 10);
 
                 cargasEntregasTsNubeConocido = tsNube;
@@ -14318,7 +14345,7 @@ function renderClientes(busqueda = "") {
             })
             .then(function () {
                 refTs.on('value', function (snap) {
-                    const v = snap.val();
+                    const v = limpiarDatos(snap.val());
                     if (typeof v === 'number') cargasEntregasTsNubeConocido = v;
                 }, function (err) {
                     console.error("No se pudo escuchar cambios de cargasEntregasDiaTs:", err);
@@ -14343,7 +14370,7 @@ function renderClientes(busqueda = "") {
         } catch (e) { console.error(e); }
     }
     function recibirAjustesAppDeFirebase(snapshot) {
-        const d = snapshot.val();
+        const d = limpiarDatos(snapshot.val());
         if (!d) { subirAjustesApp(); return; }
         if (d.ordenRuta && d.ordenRuta.fecha) {
             ordenRutaDia = { fecha: d.ordenRuta.fecha, orden: d.ordenRuta.orden || [] };
