@@ -237,6 +237,26 @@ button.btn-etiqueta[style] { background:var(--tbg) !important; color:var(--tfg) 
 /* Tarjetas de paneles y pantalla de gestión con más contraste frente al fondo */
 #pantalla-gestion-cliente div[style*="border-radius:10px"] { box-shadow:0 1px 4px rgba(61,31,15,.08); }
 </style>
+<style>
+    /* Vista del ayudante */
+    body.rol-ayudante .tab-button:not([onclick*="'ruta'"]):not([onclick*="'entregas'"]),
+    body.rol-ayudante [onclick="toggleMenuConfig()"],
+    body.rol-ayudante #btn-deshacer-global,
+    body.rol-ayudante #btn-rehacer-global,
+    body.rol-ayudante #fin-menu-lateral,
+    body.rol-ayudante #finanzas,
+    body.rol-ayudante #total-liquidar-entregas,
+    body.rol-ayudante #total-ganancia-entregas,
+    body.rol-ayudante #btn-copiar-entregas-excel,
+    body.rol-ayudante [onclick*="exportarClientesHoyExcel"],
+    body.rol-ayudante [onclick*="cancelarPedidoContraEntrega"],
+    body.rol-ayudante [onclick*="vaciarCargas"],
+    body.rol-ayudante [onclick*="cargarQrPago"],
+    body.rol-ayudante [onchange*="cargarQrPago"],
+    body.rol-ayudante [onclick*="eliminarQrPago"],
+    body.rol-ayudante div:has(> #total-liquidar-entregas),
+    body.rol-ayudante div:has(> #total-ganancia-entregas) { display:none !important; }
+</style>
 </head>
 <body>
 
@@ -286,6 +306,7 @@ button.btn-etiqueta[style] { background:var(--tbg) !important; color:var(--tfg) 
         </div>
         <input type="file" id="input-importar" accept=".json" style="display:none;" onchange="importarRespaldo(event); toggleMenuConfig()">
     </div>
+    <button class="btn-global" onclick="cerrarSesion()">🚪 Salir</button>
     <button id="btn-deshacer-global" class="btn-global" onclick="deshacerAccion()" disabled>↩️ Deshacer</button>
     <button id="btn-rehacer-global" class="btn-global" onclick="rehacerAccion()" disabled>↪️ Rehacer</button>
 </div>
@@ -1190,6 +1211,38 @@ button.btn-etiqueta[style] { background:var(--tbg) !important; color:var(--tfg) 
         });
     }
 
+    // --- ROLES: este usuario solo ve Ruta y Entregas ---
+    const UID_AYUDANTE = "MVDGv4QrAvgiC7WWs7PoU8J26I82";
+    var esAyudante = false;
+    // Nodos de la nube que el ayudante puede guardar (deben coincidir con las reglas de Firebase)
+    const NODOS_AYUDANTE = ['clientes', 'cargasDia', 'cargasDiaTs', 'cargasEntregasDia', 'cargasEntregasDiaTs',
+        'cargasRealesDia', 'cargasRealesDiaTs', 'ajustesCargasDia', 'resumenAjustesProductos',
+        'cargaRealEntregasDia', 'ajustesApp'];
+    // Nodos que además puede leer (no escribir). Todo lo demás ni siquiera se descarga.
+    const NODOS_SOLO_LECTURA_AYUDANTE = ['productos', 'etiquetasClientes', 'leyendaGestion', 'qrPago'];
+    // Acciones que el ayudante no puede ejecutar
+    const ACCIONES_BLOQUEADAS = ['borrarCliente', 'editarCliente', 'eliminarDefinitivo', 'reactivarCliente',
+        'eliminarVenta', 'toggleEditarVenta', 'guardarEdicionVenta', 'eliminarDeudaCobro',
+        'cancelarPedidoContraEntrega', 'vaciarCargasDia', 'vaciarCargasRealesDia',
+        'actualizarProducto', 'agregarProducto', 'eliminarProducto', 'subirFotoProducto', 'quitarFotoProducto',
+        'exportarRespaldo', 'importarRespaldo', 'exportarClientesHoyExcel', 'copiarProductosEntregasExcel',
+        'cargarQrPago', 'eliminarQrPago', 'deshacerAccion', 'rehacerAccion'];
+
+    function aplicarRol(user) {
+        esAyudante = !!user && user.uid === UID_AYUDANTE;
+        document.body.classList.toggle('rol-ayudante', esAyudante);
+        if (!esAyudante) return;
+        ACCIONES_BLOQUEADAS.forEach(function (nombre) {
+            window[nombre] = function () { alert('Tu usuario no tiene permiso para esta acción.'); };
+        });
+        openTab('ruta');
+    }
+
+    function cerrarSesion() {
+        if (!confirm('¿Cerrar sesión en este dispositivo? Revisa antes que diga "Sincronizado".')) return;
+        firebase.auth().signOut().then(function () { location.reload(); });
+    }
+
     // --- SINCRONIZACIÓN CON FIREBASE (paso 2: solo subida por ahora) ---
     const firebaseConfig = {
         apiKey: "AIzaSyB2bin2Ky9d_juuMsCE8h1ZEeFC-C6Zqyk",
@@ -1260,6 +1313,7 @@ button.btn-etiqueta[style] { background:var(--tbg) !important; color:var(--tfg) 
                 try {
                     const ruta = this.toString().replace(/^https?:\/\/[^/]+\/?/, '');
                     const nodo = decodeURIComponent(ruta.split('/')[0] || '');
+                    if (esAyudante && nodo && NODOS_AYUDANTE.indexOf(nodo) === -1) return Promise.resolve();
                     if (nodo && nodosConFalloLectura.has(nodo)) {
                         return Promise.reject(new Error('Escritura bloqueada: no se pudo leer "' + nodo + '" de la nube'));
                     }
@@ -1288,6 +1342,7 @@ button.btn-etiqueta[style] { background:var(--tbg) !important; color:var(--tfg) 
     // del navegador).
     firebase.auth().onAuthStateChanged(function (user) {
         const pantalla = document.getElementById('pantalla-login');
+        aplicarRol(user);
         if (user) {
             pantalla.style.display = 'none';
             // La sincronización con la nube SOLO arranca cuando ya hay sesión. Antes
@@ -1850,7 +1905,7 @@ function bloqueaPorSaldoNegativo(totalCobro, ganancia) {
     if (totalCobro >= 0 && ganancia >= 0) return false;
     const partes = [];
     if (totalCobro < 0) partes.push(`Total a cobrar: $${totalCobro.toLocaleString("es-CO")}`);
-    if (ganancia < 0) partes.push(`Ganancia: $${ganancia.toLocaleString("es-CO")}`);
+    if (ganancia < 0 && totalCobro >= 0) partes.push("las devoluciones superan lo vendido");
     alert(`No se puede guardar: quedaría en negativo (${partes.join(" y ")}). Agrega más productos vendidos que compensen la devolución antes de guardar.`);
     return true;
 }
@@ -3332,8 +3387,8 @@ function renderPantallaGestionClienteHtml(realIndex, hoy) {
             <button type="button" onclick="abrirSelectorProductos(${realIndex}, 'vend', '🛒 Productos a llevar')" style="margin-top:10px; width:100%; background:#6B3A1D; color:white; border:none; padding:11px; border-radius:8px; font-weight:bold; font-size:13px; cursor:pointer;">🔍 Buscar y agregar productos</button>
             <div style="margin-top:10px; padding-top:8px; border-top:1px solid #ccc; font-weight:bold; font-size:13px;">
                 <div>Total a cobrar: <span id="ruta-fact-total-cobro-${realIndex}">$0</span></div>
-                <div>Ganancia estimada: <span id="ruta-fact-total-ganancia-${realIndex}">$0</span></div>
-                <div>Costo a liquidar: <span id="ruta-fact-total-costo-${realIndex}">$0</span></div>
+                <div style="display:none;">Ganancia estimada: <span id="ruta-fact-total-ganancia-${realIndex}">$0</span></div>
+                <div style="display:none;">Costo a liquidar: <span id="ruta-fact-total-costo-${realIndex}">$0</span></div>
             </div>
             <div style="margin-top:12px; padding-top:10px; border-top:1px dashed #ddd;">
                 <label style="font-size:12px; color:#777;">📅 Fecha de entrega (si es hoy, se guarda como venta de hoy; si es otro día, queda como pedido contra-entrega):</label>
@@ -3415,7 +3470,7 @@ function renderPantallaVentaRapidaHtml(realIndex) {
             <button type="button" onclick="abrirSelectorProductos(${realIndex}, 'vend', '🛒 Productos a llevar')" style="margin-top:10px; width:100%; background:#6B3A1D; color:white; border:none; padding:11px; border-radius:8px; font-weight:bold; font-size:13px; cursor:pointer;">🔍 Buscar y agregar producto</button>
             <div style="margin-top:10px; padding-top:8px; border-top:1px solid #ccc; font-weight:bold; font-size:13px;">
                 <div>Total a cobrar: <span id="ruta-fact-total-cobro-${realIndex}">$0</span></div>
-                <div style="margin-top:4px; color:#217346;">Ganancia: <span id="ruta-fact-total-ganancia-${realIndex}">$0</span></div>
+                <div style="display:none;">Ganancia: <span id="ruta-fact-total-ganancia-${realIndex}">$0</span></div>
             </div>
             <div style="display:none;">
                 <span id="ruta-fact-total-costo-${realIndex}">$0</span>
@@ -12502,6 +12557,7 @@ function mostrarAvisoRespaldo(titulo, mensaje, puedeExportar) {
 }
 
 function revisarRespaldoObligatorio() {
+    if (esAyudante) return;
     try {
         if (!Array.isArray(clientesData)) return;
         // Sin sesión iniciada la app todavía no cargó tus datos de la nube: no avisar.
@@ -14137,6 +14193,9 @@ function renderClientes(busqueda = "") {
     // teléfono con datos locales viejos podía pisar con un objeto vacío lo que ya
     // existía en la nube. Ahora siempre se pregunta primero.
     function iniciarSincronizacion(nombreNodo, alRecibir) {
+        if (esAyudante && NODOS_AYUDANTE.indexOf(nombreNodo) === -1 && NODOS_SOLO_LECTURA_AYUDANTE.indexOf(nombreNodo) === -1) {
+            return Promise.resolve();
+        }
         const ref = dbFirebase.ref(nombreNodo);
         return ref.once('value')
             .then(function (snapshot) {
